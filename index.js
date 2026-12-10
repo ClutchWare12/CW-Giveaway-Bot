@@ -39,7 +39,6 @@ function loadGiveaways() {
 
   try {
     const saved = JSON.parse(fs.readFileSync(FILE, "utf8"));
-
     for (const giveaway of saved) {
       if (giveaway.messageId) {
         giveaways.set(giveaway.messageId, giveaway);
@@ -55,11 +54,10 @@ function parseDuration(input) {
   if (!match) return null;
 
   const amount = Number(match[1]);
-
   const multipliers = {
-    m: 60 * 1000,
-    h: 60 * 60 * 1000,
-    d: 24 * 60 * 60 * 1000
+    m: 60000,
+    h: 3600000,
+    d: 86400000
   };
 
   const duration = amount * multipliers[match[2].toLowerCase()];
@@ -76,7 +74,7 @@ async function getSellAuthProducts() {
   const shopId = process.env.SELLAUTH_SHOP_ID;
 
   if (!apiKey || !shopId) {
-    throw new Error("SELLAUTH_API_KEY or SELLAUTH_SHOP_ID is missing.");
+    throw new Error("SellAuth API key or Shop ID is missing.");
   }
 
   const response = await fetch(
@@ -90,18 +88,16 @@ async function getSellAuthProducts() {
   );
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`SellAuth API returned ${response.status}: ${errorText.slice(0, 400)}`);
+    throw new Error(`SellAuth returned HTTP ${response.status}`);
   }
 
   const result = await response.json();
-
   const products = Array.isArray(result)
     ? result
     : result.products || result.data || result.items || [];
 
   if (!Array.isArray(products)) {
-    throw new Error("SellAuth returned an unexpected product list.");
+    throw new Error("Unexpected SellAuth product response.");
   }
 
   return products
@@ -110,12 +106,8 @@ async function getSellAuthProducts() {
       id: String(product.id),
       name: String(product.name || product.title || `Product ${product.id}`),
       url: product.url || product.product_url || product.link || STORE_URL,
-      image:
-        product.image_url ||
-        product.image ||
-        product.meta_image_url ||
-        product.images?.[0]?.url ||
-        null
+      image: product.image_url || product.image ||
+        product.meta_image_url || product.images?.[0]?.url || null
     }));
 }
 
@@ -130,14 +122,13 @@ function makeGiveawayEmbed(giveaway, ended = false) {
       (ended
         ? "**Status:** Ended"
         : `**Ends:** <t:${Math.floor(giveaway.endsAt / 1000)}:R>`) +
-      `\n\nClick below to enter for free!\n\n[Visit ClutchWare Store](${giveaway.productUrl || STORE_URL})`
+      "\n\nClick below to enter for free!\n\n" +
+      `[Visit ClutchWare Store](${giveaway.productUrl || STORE_URL})`
     )
     .setFooter({ text: "CLUTCHWARE • Good luck!" })
     .setTimestamp();
 
-  if (giveaway.image) {
-    embed.setThumbnail(giveaway.image);
-  }
+  if (giveaway.image) embed.setThumbnail(giveaway.image);
 
   return embed;
 }
@@ -169,7 +160,6 @@ async function finishGiveaway(giveaway) {
   giveaway.winners = winners;
 
   const channel = await client.channels.fetch(giveaway.channelId).catch(() => null);
-
   const message = channel
     ? await channel.messages.fetch(giveaway.messageId).catch(() => null)
     : null;
@@ -182,16 +172,11 @@ async function finishGiveaway(giveaway) {
   }
 
   if (channel) {
-    if (winners.length) {
-      await channel.send(
-        `🎉 Congratulations ${winners.map(id => `<@${id}>`).join(", ")}!\n` +
-        `You won **${giveaway.prize}** from ClutchWare!`
-      ).catch(console.error);
-    } else {
-      await channel.send(
-        `The giveaway for **${giveaway.prize}** ended with no entries.`
-      ).catch(console.error);
-    }
+    const announcement = winners.length
+      ? `🎉 Congratulations ${winners.map(id => `<@${id}>`).join(", ")}!\nYou won **${giveaway.prize}** from ClutchWare!`
+      : `The giveaway for **${giveaway.prize}** ended with no entries.`;
+
+    await channel.send(announcement).catch(console.error);
   }
 
   saveGiveaways();
@@ -268,6 +253,7 @@ client.once("clientReady", async () => {
 
 client.on("interactionCreate", async interaction => {
   try {
+    // Product selection
     if (
       interaction.isStringSelectMenu() &&
       interaction.customId.startsWith("cw_product_")
@@ -276,7 +262,7 @@ client.on("interactionCreate", async interaction => {
 
       if (!pending || pending.userId !== interaction.user.id) {
         return interaction.reply({
-          content: "This product selection has expired. Run /giveaway again.",
+          content: "This selection has expired. Run /giveaway again.",
           flags: MessageFlags.Ephemeral
         });
       }
@@ -287,7 +273,7 @@ client.on("interactionCreate", async interaction => {
 
       if (!product) {
         return interaction.reply({
-          content: "I couldn't find that SellAuth product.",
+          content: "Product not found.",
           flags: MessageFlags.Ephemeral
         });
       }
@@ -306,7 +292,7 @@ client.on("interactionCreate", async interaction => {
         ended: false
       };
 
-      // Send the initial message, then add the button with its real message ID.
+      // Send first to obtain the real Discord message ID.
       const message = await interaction.channel.send({
         embeds: [makeGiveawayEmbed(giveaway)],
         components: []
@@ -314,6 +300,7 @@ client.on("interactionCreate", async interaction => {
 
       giveaway.messageId = message.id;
 
+      // Now create the button with the real message ID.
       await message.edit({
         embeds: [makeGiveawayEmbed(giveaway)],
         components: [makeGiveawayButtons(giveaway)]
@@ -330,22 +317,28 @@ client.on("interactionCreate", async interaction => {
       });
     }
 
-    if (
-      interaction.isButton() &&
-      interaction.customId.startsWith("cw_enter_")
-    ) {
-      const messageId = interaction.customId.replace("cw_enter_", "");
+    // Giveaway entry
+    if (interaction.isButton() && interaction.customId.startsWith("cw_enter_")) {
+      const messageId = interaction.customId.slice("cw_enter_".length);
       const giveaway = giveaways.get(messageId);
 
-      if (!giveaway || giveaway.ended) {
+      console.log("Giveaway button clicked:", {
+        buttonMessageId: messageId,
+        storedMessageIds: [...giveaways.keys()],
+        found: Boolean(giveaway),
+        endsAt: giveaway?.endsAt,
+        currentTime: Date.now()
+      });
+
+      if (!giveaway) {
         return interaction.reply({
-          content: "This giveaway has ended or could not be found.",
+          content: "I couldn't find this giveaway. Please create a new one.",
           flags: MessageFlags.Ephemeral
         });
       }
 
-      if (giveaway.endsAt <= Date.now()) {
-        await finishGiveaway(giveaway);
+      if (giveaway.ended || giveaway.endsAt <= Date.now()) {
+        if (!giveaway.ended) await finishGiveaway(giveaway);
 
         return interaction.reply({
           content: "This giveaway has ended.",
@@ -376,10 +369,12 @@ client.on("interactionCreate", async interaction => {
 
     if (!interaction.isChatInputCommand()) return;
 
+    // Start giveaway
     if (interaction.commandName === "giveaway") {
-      const durationText = interaction.options.getString("duration");
+      const duration = parseDuration(
+        interaction.options.getString("duration")
+      );
       const winnerCount = interaction.options.getInteger("winners");
-      const duration = parseDuration(durationText);
 
       if (!duration) {
         return interaction.reply({
@@ -399,12 +394,12 @@ client.on("interactionCreate", async interaction => {
       } catch (error) {
         console.error("SellAuth product error:", error);
         return interaction.editReply(
-          "I couldn't load your SellAuth products. Check your API key, Shop ID and Railway logs."
+          "I couldn't load SellAuth products. Check Railway logs."
         );
       }
 
       if (!products.length) {
-        return interaction.editReply("No SellAuth products were found in your shop.");
+        return interaction.editReply("No SellAuth products were found.");
       }
 
       const menuId = `cw_product_${interaction.user.id}_${Date.now()}`;
@@ -429,14 +424,16 @@ client.on("interactionCreate", async interaction => {
       });
 
       return interaction.editReply({
-        content: `💜 Found **${products.length}** SellAuth products. Choose your giveaway prize below.`,
+        content: `💜 Found ${products.length} SellAuth products. Choose your prize below.`,
         components: [new ActionRowBuilder().addComponents(menu)]
       });
     }
 
+    // End giveaway early
     if (interaction.commandName === "end-giveaway") {
-      const id = interaction.options.getString("message_id");
-      const giveaway = giveaways.get(id);
+      const giveaway = giveaways.get(
+        interaction.options.getString("message_id")
+      );
 
       if (!giveaway || giveaway.ended) {
         return interaction.reply({
@@ -447,13 +444,14 @@ client.on("interactionCreate", async interaction => {
 
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await finishGiveaway(giveaway);
-
       return interaction.editReply("💜 Giveaway ended!");
     }
 
+    // Reroll
     if (interaction.commandName === "reroll") {
-      const id = interaction.options.getString("message_id");
-      const giveaway = giveaways.get(id);
+      const giveaway = giveaways.get(
+        interaction.options.getString("message_id")
+      );
 
       if (!giveaway || !giveaway.ended) {
         return interaction.reply({
@@ -462,9 +460,8 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
-      const previousWinners = giveaway.winners || [];
       const eligible = giveaway.entries.filter(
-        userId => !previousWinners.includes(userId)
+        id => !(giveaway.winners || []).includes(id)
       );
 
       if (!eligible.length) {
@@ -483,9 +480,10 @@ client.on("interactionCreate", async interaction => {
       );
     }
 
+    // Active giveaway list
     if (interaction.commandName === "giveaway-list") {
       const active = [...giveaways.values()].filter(
-        giveaway => !giveaway.ended && giveaway.endsAt > Date.now()
+        g => !g.ended && g.endsAt > Date.now()
       );
 
       const description = active.length
@@ -512,7 +510,7 @@ client.on("interactionCreate", async interaction => {
     console.error("Giveaway error:", error);
 
     const response = {
-      content: "Something went wrong. Please check the Railway logs.",
+      content: "Something went wrong. Check the Railway logs.",
       flags: MessageFlags.Ephemeral
     };
 
