@@ -39,8 +39,11 @@ function loadGiveaways() {
 
   try {
     const saved = JSON.parse(fs.readFileSync(FILE, "utf8"));
+
     for (const giveaway of saved) {
-      giveaways.set(giveaway.messageId, giveaway);
+      if (giveaway.messageId) {
+        giveaways.set(giveaway.messageId, giveaway);
+      }
     }
   } catch (error) {
     console.error("Giveaway loading error:", error);
@@ -48,25 +51,26 @@ function loadGiveaways() {
 }
 
 function parseDuration(input) {
-  const match = input.match(/^(\d+)(m|h|d)$/i);
+  const match = input.trim().match(/^(\d+)(m|h|d)$/i);
   if (!match) return null;
 
   const amount = Number(match[1]);
-  const unit = match[2].toLowerCase();
 
   const multipliers = {
-    m: 60000,
-    h: 3600000,
-    d: 86400000
+    m: 60 * 1000,
+    h: 60 * 60 * 1000,
+    d: 24 * 60 * 60 * 1000
   };
 
-  const duration = amount * multipliers[unit];
+  const duration = amount * multipliers[match[2].toLowerCase()];
 
-  if (amount < 1 || duration > 30 * 86400000) return null;
+  if (!Number.isSafeInteger(duration) || duration < 60000 || duration > 30 * 86400000) {
+    return null;
+  }
+
   return duration;
 }
 
-// Retrieve products from SellAuth
 async function getSellAuthProducts() {
   const apiKey = process.env.SELLAUTH_API_KEY;
   const shopId = process.env.SELLAUTH_SHOP_ID;
@@ -78,7 +82,6 @@ async function getSellAuthProducts() {
   const response = await fetch(
     `https://api.sellauth.com/v1/shops/${encodeURIComponent(shopId)}/products`,
     {
-      method: "GET",
       headers: {
         Authorization: `Bearer ${apiKey}`,
         Accept: "application/json"
@@ -93,7 +96,7 @@ async function getSellAuthProducts() {
 
   const result = await response.json();
 
-  let products = Array.isArray(result)
+  const products = Array.isArray(result)
     ? result
     : result.products || result.data || result.items || [];
 
@@ -166,6 +169,7 @@ async function finishGiveaway(giveaway) {
   giveaway.winners = winners;
 
   const channel = await client.channels.fetch(giveaway.channelId).catch(() => null);
+
   const message = channel
     ? await channel.messages.fetch(giveaway.messageId).catch(() => null)
     : null;
@@ -264,10 +268,10 @@ client.once("clientReady", async () => {
 
 client.on("interactionCreate", async interaction => {
   try {
-    // Product selection menu
-    if (interaction.isStringSelectMenu() &&
-        interaction.customId.startsWith("cw_product_")) {
-
+    if (
+      interaction.isStringSelectMenu() &&
+      interaction.customId.startsWith("cw_product_")
+    ) {
       const pending = pendingGiveaways.get(interaction.customId);
 
       if (!pending || pending.userId !== interaction.user.id) {
@@ -302,12 +306,19 @@ client.on("interactionCreate", async interaction => {
         ended: false
       };
 
+      // Send the initial message, then add the button with its real message ID.
       const message = await interaction.channel.send({
+        embeds: [makeGiveawayEmbed(giveaway)],
+        components: []
+      });
+
+      giveaway.messageId = message.id;
+
+      await message.edit({
         embeds: [makeGiveawayEmbed(giveaway)],
         components: [makeGiveawayButtons(giveaway)]
       });
 
-      giveaway.messageId = message.id;
       giveaways.set(message.id, giveaway);
       saveGiveaways();
       pendingGiveaways.delete(interaction.customId);
@@ -319,14 +330,23 @@ client.on("interactionCreate", async interaction => {
       });
     }
 
-    // Giveaway entry button
-    if (interaction.isButton() &&
-        interaction.customId.startsWith("cw_enter_")) {
-
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith("cw_enter_")
+    ) {
       const messageId = interaction.customId.replace("cw_enter_", "");
       const giveaway = giveaways.get(messageId);
 
-      if (!giveaway || giveaway.ended || giveaway.endsAt <= Date.now()) {
+      if (!giveaway || giveaway.ended) {
+        return interaction.reply({
+          content: "This giveaway has ended or could not be found.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (giveaway.endsAt <= Date.now()) {
+        await finishGiveaway(giveaway);
+
         return interaction.reply({
           content: "This giveaway has ended.",
           flags: MessageFlags.Ephemeral
@@ -356,7 +376,6 @@ client.on("interactionCreate", async interaction => {
 
     if (!interaction.isChatInputCommand()) return;
 
-    // Start giveaway
     if (interaction.commandName === "giveaway") {
       const durationText = interaction.options.getString("duration");
       const winnerCount = interaction.options.getInteger("winners");
@@ -364,7 +383,7 @@ client.on("interactionCreate", async interaction => {
 
       if (!duration) {
         return interaction.reply({
-          content: "Use 10m, 2h or 1d. Maximum duration is 30 days.",
+          content: "Use 1m, 2h or 1d. Maximum duration is 30 days.",
           flags: MessageFlags.Ephemeral
         });
       }
@@ -415,7 +434,6 @@ client.on("interactionCreate", async interaction => {
       });
     }
 
-    // End giveaway
     if (interaction.commandName === "end-giveaway") {
       const id = interaction.options.getString("message_id");
       const giveaway = giveaways.get(id);
@@ -429,10 +447,10 @@ client.on("interactionCreate", async interaction => {
 
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await finishGiveaway(giveaway);
+
       return interaction.editReply("💜 Giveaway ended!");
     }
 
-    // Reroll
     if (interaction.commandName === "reroll") {
       const id = interaction.options.getString("message_id");
       const giveaway = giveaways.get(id);
@@ -465,9 +483,10 @@ client.on("interactionCreate", async interaction => {
       );
     }
 
-    // List active giveaways
     if (interaction.commandName === "giveaway-list") {
-      const active = [...giveaways.values()].filter(g => !g.ended);
+      const active = [...giveaways.values()].filter(
+        giveaway => !giveaway.ended && giveaway.endsAt > Date.now()
+      );
 
       const description = active.length
         ? active.map(g =>
