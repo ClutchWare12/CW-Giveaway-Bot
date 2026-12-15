@@ -219,6 +219,15 @@ const commands = [
   new SlashCommandBuilder()
     .setName("giveaway-list")
     .setDescription("View active giveaways")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder()
+    .setName("giveaway-stats")
+    .setDescription("View ClutchWare giveaway statistics")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder()
+    .setName("giveaway-entries")
+    .setDescription("View entry count and entrants for a giveaway")
+    .addStringOption(option => option.setName("message_id").setDescription("Giveaway message ID").setRequired(true))
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
 ].map(command => command.toJSON());
 
@@ -368,6 +377,34 @@ client.on("interactionCreate", async interaction => {
     }
 
     if (!interaction.isChatInputCommand()) return;
+
+    if (interaction.commandName === "giveaway-stats") {
+      const all = [...giveaways.values()];
+      const active = all.filter(g => !g.ended);
+      const ended = all.filter(g => g.ended);
+      const entries = all.reduce((sum, g) => sum + (g.entries?.length || 0), 0);
+      const embed = new EmbedBuilder().setColor(PURPLE).setTitle("📊 CLUTCHWARE GIVEAWAY STATISTICS")
+        .addFields(
+          { name: "Total giveaways", value: String(all.length), inline: true },
+          { name: "Active", value: String(active.length), inline: true },
+          { name: "Ended", value: String(ended.length), inline: true },
+          { name: "Total entries", value: String(entries), inline: true }
+        ).setTimestamp();
+      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    }
+
+    if (interaction.commandName === "giveaway-entries") {
+      const id = interaction.options.getString("message_id", true);
+      const giveaway = giveaways.get(id);
+      if (!giveaway) return interaction.reply({ content: "I couldn't find a giveaway with that message ID.", flags: MessageFlags.Ephemeral });
+      const entrants = giveaway.entries || [];
+      const list = entrants.slice(0, 40).map((userId, index) => `**${index + 1}.** <@${userId}>`).join("\n");
+      const embed = new EmbedBuilder().setColor(PURPLE).setTitle("🎟️ GIVEAWAY ENTRIES")
+        .setDescription(list || "No entries yet.")
+        .addFields({ name: "Total entries", value: String(entrants.length), inline: true }, { name: "Prize", value: giveaway.prize || "Unknown", inline: true })
+        .setFooter({ text: entrants.length > 40 ? "Showing first 40 entrants." : "ClutchWare Giveaway Bot" }).setTimestamp();
+      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    }
 
     // Start giveaway
     if (interaction.commandName === "giveaway") {
