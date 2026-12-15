@@ -522,4 +522,9 @@ client.on("interactionCreate", async interaction => {
   }
 });
 
-client.login(process.env.TOKEN);
+client.on("error", error => console.error("Discord client error:", error));
+process.on("unhandledRejection", error => console.error("Unhandled promise rejection:", error));
+client.login(process.env.TOKEN).catch(error => {
+  console.error("CW Giveaway Bot login failed:", error);
+  process.exit(1);
+});
