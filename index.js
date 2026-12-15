@@ -368,7 +368,9 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
-      if ((giveaway.blacklist || []).includes(interaction.user.id)) return interaction.reply({ content: "You are not eligible to enter this giveaway.", flags: MessageFlags.Ephemeral });\n\n      if (giveaway.entries.includes(interaction.user.id)) {
+      if ((giveaway.blacklist || []).includes(interaction.user.id)) return interaction.reply({ content: "You are not eligible to enter this giveaway.", flags: MessageFlags.Ephemeral });
+
+      if (giveaway.entries.includes(interaction.user.id)) {
         return interaction.reply({
           content: "You have already entered!",
           flags: MessageFlags.Ephemeral
