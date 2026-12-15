@@ -233,11 +233,11 @@ const commands = [
     .setName("giveaway-history")
     .setDescription("View recently ended and active ClutchWare giveaways")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
-  new SlashCommandBuilder()
-    .setName("giveaway-winners")
-    .setDescription("View the winners of a giveaway")
-    .addStringOption(option => option.setName("message_id").setDescription("Giveaway message ID").setRequired(true))
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+  new SlashCommandBuilder().setName("giveaway-winners").setDescription("View the winners of a giveaway").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("giveaway-pause").setDescription("Pause entries and freeze the giveaway timer").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("giveaway-resume").setDescription("Resume a paused giveaway").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("giveaway-delete").setDescription("Delete a giveaway and its message").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  new SlashCommandBuilder().setName("giveaway-edit").setDescription("Change the prize description for a giveaway").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).addStringOption(o=>o.setName("prize").setDescription("New prize name").setRequired(true).setMaxLength(200)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
 ].map(command => command.toJSON());
 
 client.once("clientReady", async () => {
@@ -255,7 +255,7 @@ client.once("clientReady", async () => {
   loadGiveaways();
 
   for (const giveaway of giveaways.values()) {
-    if (!giveaway.ended && giveaway.endsAt <= Date.now()) {
+    if (!giveaway.ended && !giveaway.paused && giveaway.endsAt <= Date.now()) {
       await finishGiveaway(giveaway);
     }
   }
@@ -355,6 +355,7 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
+      if (giveaway.paused) return interaction.reply({ content: "This giveaway is temporarily paused.", flags: MessageFlags.Ephemeral });
       if (giveaway.ended || giveaway.endsAt <= Date.now()) {
         if (!giveaway.ended) await finishGiveaway(giveaway);
 
@@ -438,6 +439,33 @@ client.on("interactionCreate", async interaction => {
         .addFields({ name: "Prize", value: String(giveaway.prize || "Unknown").slice(0, 1024), inline: true }, { name: "Entries", value: String(giveaway.entries?.length || 0), inline: true })
         .setTimestamp();
       return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    }
+
+    if (["giveaway-pause","giveaway-resume","giveaway-delete","giveaway-edit"].includes(interaction.commandName)) {
+      const id = interaction.options.getString("message_id", true);
+      const giveaway = giveaways.get(id);
+      if (!giveaway) return interaction.reply({ content: "Giveaway not found.", flags: MessageFlags.Ephemeral });
+      const channel = await client.channels.fetch(giveaway.channelId).catch(()=>null);
+      const message = channel?.isTextBased() ? await channel.messages.fetch(id).catch(()=>null) : null;
+      if (interaction.commandName === "giveaway-delete") {
+        if (message) await message.delete().catch(()=>{});
+        giveaways.delete(id); saveGiveaways();
+        return interaction.reply({ content: "💜 Giveaway record and message deleted.", flags: MessageFlags.Ephemeral });
+      }
+      if (giveaway.ended) return interaction.reply({ content: "This giveaway has already ended.", flags: MessageFlags.Ephemeral });
+      if (interaction.commandName === "giveaway-pause") {
+        if (giveaway.paused) return interaction.reply({ content: "This giveaway is already paused.", flags: MessageFlags.Ephemeral });
+        giveaway.paused = true; giveaway.pausedAt = Date.now();
+      } else if (interaction.commandName === "giveaway-resume") {
+        if (!giveaway.paused) return interaction.reply({ content: "This giveaway is not paused.", flags: MessageFlags.Ephemeral });
+        giveaway.endsAt += Math.max(0, Date.now() - (giveaway.pausedAt || Date.now()));
+        giveaway.paused = false; delete giveaway.pausedAt;
+      } else {
+        giveaway.prize = interaction.options.getString("prize", true);
+      }
+      saveGiveaways();
+      if (message) await message.edit({ embeds:[makeGiveawayEmbed(giveaway)], components:[makeGiveawayButtons(giveaway, Boolean(giveaway.paused))] }).catch(()=>{});
+      return interaction.reply({ content: interaction.commandName === "giveaway-pause" ? "⏸️ Giveaway paused; its timer is frozen." : interaction.commandName === "giveaway-resume" ? "▶️ Giveaway resumed." : "💜 Giveaway prize updated.", flags: MessageFlags.Ephemeral });
     }
 
     // Start giveaway
