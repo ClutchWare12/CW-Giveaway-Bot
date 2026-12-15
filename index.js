@@ -228,6 +228,15 @@ const commands = [
     .setName("giveaway-entries")
     .setDescription("View entry count and entrants for a giveaway")
     .addStringOption(option => option.setName("message_id").setDescription("Giveaway message ID").setRequired(true))
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder()
+    .setName("giveaway-history")
+    .setDescription("View recently ended and active ClutchWare giveaways")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder()
+    .setName("giveaway-winners")
+    .setDescription("View the winners of a giveaway")
+    .addStringOption(option => option.setName("message_id").setDescription("Giveaway message ID").setRequired(true))
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
 ].map(command => command.toJSON());
 
@@ -403,6 +412,31 @@ client.on("interactionCreate", async interaction => {
         .setDescription(list || "No entries yet.")
         .addFields({ name: "Total entries", value: String(entrants.length), inline: true }, { name: "Prize", value: giveaway.prize || "Unknown", inline: true })
         .setFooter({ text: entrants.length > 40 ? "Showing first 40 entrants." : "ClutchWare Giveaway Bot" }).setTimestamp();
+      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    }
+    if (interaction.commandName === "giveaway-history") {
+      const recent = [...giveaways.values()].sort((a, b) => (b.endsAt || 0) - (a.endsAt || 0)).slice(0, 15);
+      const description = recent.map(g => {
+        const status = g.ended ? "ENDED" : "ACTIVE";
+        return "**" + String(g.prize || "Unknown prize").slice(0, 100) + "** — " + status +
+          " • " + (g.entries?.length || 0) + " entries • <#" + g.channelId + ">\nID: `" + g.messageId + "`";
+      }).join("\n\n");
+      const embed = new EmbedBuilder().setColor(PURPLE).setTitle("📚 CLUTCHWARE GIVEAWAY HISTORY")
+        .setDescription(description || "No giveaways have been recorded yet.")
+        .setFooter({ text: "Showing up to 15 recorded giveaways." }).setTimestamp();
+      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    }
+
+    if (interaction.commandName === "giveaway-winners") {
+      const id = interaction.options.getString("message_id", true);
+      const giveaway = giveaways.get(id);
+      if (!giveaway) return interaction.reply({ content: "I couldn't find a giveaway with that message ID.", flags: MessageFlags.Ephemeral });
+      if (!giveaway.ended) return interaction.reply({ content: "This giveaway has not ended yet.", flags: MessageFlags.Ephemeral });
+      const winners = giveaway.winners || [];
+      const embed = new EmbedBuilder().setColor(PURPLE).setTitle("🏆 GIVEAWAY WINNERS")
+        .setDescription(winners.length ? winners.map((userId, i) => "**" + (i + 1) + ".** <@" + userId + ">").join("\n") : "No winners — this giveaway had no entries.")
+        .addFields({ name: "Prize", value: String(giveaway.prize || "Unknown").slice(0, 1024), inline: true }, { name: "Entries", value: String(giveaway.entries?.length || 0), inline: true })
+        .setTimestamp();
       return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
     }
 
