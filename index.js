@@ -237,7 +237,10 @@ const commands = [
   new SlashCommandBuilder().setName("giveaway-pause").setDescription("Pause entries and freeze the giveaway timer").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName("giveaway-resume").setDescription("Resume a paused giveaway").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName("giveaway-delete").setDescription("Delete a giveaway and its message").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
-  new SlashCommandBuilder().setName("giveaway-edit").setDescription("Change the prize description for a giveaway").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).addStringOption(o=>o.setName("prize").setDescription("New prize name").setRequired(true).setMaxLength(200)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+  new SlashCommandBuilder().setName("giveaway-edit").setDescription("Change the prize description for a giveaway").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).addStringOption(o=>o.setName("prize").setDescription("New prize name").setRequired(true).setMaxLength(200)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("giveaway-settings").setDescription("View giveaway settings and storage information").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("giveaway-blacklist").setDescription("Block a member from entering one giveaway").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).addUserOption(o=>o.setName("user").setDescription("Member to block").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("giveaway-unblacklist").setDescription("Allow a member to enter one giveaway again").addStringOption(o=>o.setName("message_id").setDescription("Giveaway message ID").setRequired(true)).addUserOption(o=>o.setName("user").setDescription("Member to unblock").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
 ].map(command => command.toJSON());
 
 client.once("clientReady", async () => {
@@ -262,7 +265,7 @@ client.once("clientReady", async () => {
 
   setInterval(async () => {
     for (const giveaway of giveaways.values()) {
-      if (!giveaway.ended && giveaway.endsAt <= Date.now()) {
+      if (!giveaway.ended && !giveaway.paused && giveaway.endsAt <= Date.now()) {
         await finishGiveaway(giveaway);
       }
     }
@@ -365,7 +368,7 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
-      if (giveaway.entries.includes(interaction.user.id)) {
+      if ((giveaway.blacklist || []).includes(interaction.user.id)) return interaction.reply({ content: "You are not eligible to enter this giveaway.", flags: MessageFlags.Ephemeral });\n\n      if (giveaway.entries.includes(interaction.user.id)) {
         return interaction.reply({
           content: "You have already entered!",
           flags: MessageFlags.Ephemeral
@@ -387,6 +390,28 @@ client.on("interactionCreate", async interaction => {
     }
 
     if (!interaction.isChatInputCommand()) return;
+
+    if (interaction.commandName === "giveaway-settings") {
+      const all=[...giveaways.values()];
+      return interaction.reply({ephemeral:true,embeds:[new EmbedBuilder().setColor(PURPLE).setTitle("⚙️ CLUTCHWARE GIVEAWAY SETTINGS")
+        .setDescription("• Entries are free and limited to one per Discord user per giveaway.\n• Staff can pause, resume, edit, end, reroll and delete giveaways.\n• Per-giveaway entrant blacklist is supported.\n• Records are stored in giveaways.json on the host.\n\n**Recorded giveaways:** "+all.length+"\n**Persistent storage:** attach a persistent disk/volume to the host to retain records across redeploys.")]});
+    }
+    if (["giveaway-blacklist","giveaway-unblacklist"].includes(interaction.commandName)) {
+      const id=interaction.options.getString("message_id",true), user=interaction.options.getUser("user",true);
+      const giveaway=giveaways.get(id);
+      if (!giveaway) return interaction.reply({content:"Giveaway not found.",flags:MessageFlags.Ephemeral});
+      if (giveaway.ended) return interaction.reply({content:"This giveaway has already ended.",flags:MessageFlags.Ephemeral});
+      if (!Array.isArray(giveaway.blacklist)) giveaway.blacklist=[];
+      if (interaction.commandName==="giveaway-blacklist") {
+        if (!giveaway.blacklist.includes(user.id)) giveaway.blacklist.push(user.id);
+        giveaway.entries=giveaway.entries.filter(id=>id!==user.id);
+      } else giveaway.blacklist=giveaway.blacklist.filter(id=>id!==user.id);
+      saveGiveaways();
+      const channel=await client.channels.fetch(giveaway.channelId).catch(()=>null);
+      const message=channel?.isTextBased()?await channel.messages.fetch(id).catch(()=>null):null;
+      if (message) await message.edit({embeds:[makeGiveawayEmbed(giveaway)],components:[makeGiveawayButtons(giveaway,Boolean(giveaway.paused))]}).catch(()=>{});
+      return interaction.reply({content:interaction.commandName==="giveaway-blacklist" ? "💜 "+user.username+" has been blocked from this giveaway." : "💜 "+user.username+" can enter this giveaway again.",flags:MessageFlags.Ephemeral});
+    }
 
     if (interaction.commandName === "giveaway-stats") {
       const all = [...giveaways.values()];
