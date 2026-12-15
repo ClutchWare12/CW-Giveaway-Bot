@@ -121,7 +121,7 @@ function makeGiveawayEmbed(giveaway, ended = false) {
       `**Entries:** ${giveaway.entries.length}\n` +
       (ended
         ? "**Status:** Ended"
-        : `**Ends:** <t:${Math.floor(giveaway.endsAt / 1000)}:R>`) +
+        : giveaway.paused ? "**Status:** Paused — entries are temporarily disabled." : `**Ends:** <t:${Math.floor(giveaway.endsAt / 1000)}:R>`) +
       "\n\nClick below to enter for free!\n\n" +
       `[Visit ClutchWare Store](${giveaway.productUrl || STORE_URL})`
     )
