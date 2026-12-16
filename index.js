@@ -654,3 +654,16 @@ client.login(process.env.TOKEN).catch(error => {
   console.error("CW Giveaway Bot login failed:", error);
   process.exit(1);
 });
+
+/* CW website bridge: outbound only; existing bot hosting remains unchanged. */
+if(process.env.CW_BRIDGE_SECRET && process.env.CW_BRIDGE_URL){
+ const cwHeartbeat=async()=>{
+  try{
+   const base=new URL(process.env.CW_BRIDGE_URL);
+   if(base.protocol!=="https:")return;
+   await fetch(new URL("/api/bots/giveaway/heartbeat",base),{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+process.env.CW_BRIDGE_SECRET},body:JSON.stringify({ready:client.isReady(),guild:process.env.GUILD_ID,tag:client.user?.tag||""}),signal:AbortSignal.timeout(10000)});
+  }catch{}
+ };
+ client.once("clientReady",cwHeartbeat);
+ setInterval(cwHeartbeat,60000).unref();
+}
